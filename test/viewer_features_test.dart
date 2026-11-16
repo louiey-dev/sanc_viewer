@@ -189,4 +189,58 @@ void main() {
     expect(fullscreen, isFalse);
     expect(find.text('File'), findsOneWidget);
   });
+
+  testWidgets('Right click Delete image removes file after confirmation', (
+    tester,
+  ) async {
+    final dir = Directory.systemTemp.createTempSync('sanc_delete_');
+    addTearDown(() {
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    });
+    final imageFile = File('${dir.path}/sample.gif')
+      ..writeAsBytesSync(twoFrameGif());
+    final settings = AppSettings();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [appSettingsProvider.overrideWithValue(settings)],
+        child: const MaterialApp(home: ViewerPage()),
+      ),
+    );
+
+    final drop = tester.widget<DropTarget>(find.byType(DropTarget));
+    drop.onDragDone!(
+      DropDoneDetails(
+        files: [DropItemFile(imageFile.path)],
+        localPosition: Offset.zero,
+        globalPosition: Offset.zero,
+      ),
+    );
+    await settleDecoder(
+      tester,
+      () =>
+          settings.image != null &&
+          find.byType(InteractiveViewer).evaluate().isNotEmpty,
+    );
+
+    await tester.tap(find.byType(InteractiveViewer), buttons: 2);
+    await tester.pumpAndSettle();
+    expect(find.text('Delete image'), findsOneWidget);
+
+    await tester.tap(find.text('Delete image'));
+    await tester.pumpAndSettle();
+    expect(find.text('Delete image?'), findsOneWidget);
+
+    await tester.tap(find.text('Delete'));
+    await settleDecoder(
+      tester,
+      () =>
+          !imageFile.existsSync() &&
+          settings.image == null &&
+          find.byType(InteractiveViewer).evaluate().isEmpty,
+    );
+
+    expect(imageFile.existsSync(), isFalse);
+    expect(settings.image, isNull);
+    expect(find.byType(InteractiveViewer), findsNothing);
+  });
 }

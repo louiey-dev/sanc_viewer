@@ -244,6 +244,81 @@ class _ViewerPageState extends ConsumerState<ViewerPage> with WindowListener {
     ),
   );
 
+  Future<void> _deleteImage(String path) async {
+    final file = File(path);
+    final fileName = file.uri.pathSegments.isNotEmpty
+        ? file.uri.pathSegments.last
+        : path;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Delete image?'),
+        content: Text(
+          'Delete "$fileName" from disk? This action cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text(
+              'Delete',
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    if (await file.exists()) {
+      await file.delete();
+    }
+    unawaited(ResizeImage.resizeIfNeeded(96, null, FileImage(file)).evict());
+    unawaited(FileImage(file).evict());
+    if (!mounted) return;
+
+    final deletedIndex = _files.indexWhere((entry) => _samePath(entry.path, path));
+    final deletedCurrent = deletedIndex == _index;
+
+    setState(() {
+      _entries.removeWhere((entry) => _samePath(entry.path, path));
+      if (deletedIndex >= 0) {
+        _files.removeAt(deletedIndex);
+        if (_files.isEmpty) {
+          ++_request;
+          _index = 0;
+          _bytes = null;
+          _dimensions = null;
+          _details = const ImageDetails();
+          _pixel.value = 'Pixel —';
+          _error = null;
+          _loading = false;
+          _hasCapture = false;
+          _selectedStamp = null;
+        } else if (deletedCurrent) {
+          if (_index >= _files.length) _index = _files.length - 1;
+        } else if (deletedIndex < _index) {
+          _index -= 1;
+        }
+      }
+    });
+
+    if (deletedIndex >= 0 && _files.isEmpty) {
+      ref.read(appSettingsProvider).update(clearImage: true);
+    } else if (deletedCurrent && _files.isNotEmpty) {
+      await _select(_index);
+    }
+
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Deleted $fileName')),
+      );
+    }
+  }
+
   Future<void> _showContextMenu(Offset position, {String? path}) async {
     final target = path ?? _current?.path;
     final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
@@ -265,6 +340,8 @@ class _ViewerPageState extends ConsumerState<ViewerPage> with WindowListener {
             value: 'folder',
             child: Text('Open containing folder'),
           ),
+          if (_isImage(target))
+            const PopupMenuItem(value: 'delete', child: Text('Delete image')),
         ],
         const PopupMenuItem(value: 'fit', child: Text('Fit to window')),
         const PopupMenuItem(value: 'actual', child: Text('Actual size (100%)')),
@@ -293,6 +370,8 @@ class _ViewerPageState extends ConsumerState<ViewerPage> with WindowListener {
               )) {
             throw StateError('Could not open the folder');
           }
+        case 'delete':
+          if (target != null) await _deleteImage(target);
         case 'fit':
           _fit();
         case 'actual':
@@ -809,23 +888,56 @@ class _ViewerPageState extends ConsumerState<ViewerPage> with WindowListener {
   void _showInfo() {
     showDialog<void>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('About sanc_viewer'),
-        content: const Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(appName),
-            SizedBox(height: 8),
-            Text('Version $appVersion (build $appBuildNumber)'),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Close'),
-          ),
-        ],
+      builder: (context) => Consumer(
+        builder: (context, ref, _) {
+          final packageInfoAsync = ref.watch(packageInfoProvider);
+          final content = packageInfoAsync.when(
+            data: (info) {
+              final name = info.appName.isNotEmpty ? info.appName : appName;
+              final build = info.buildNumber.isNotEmpty
+                  ? info.buildNumber
+                  : '0';
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(name),
+                  const SizedBox(height: 8),
+                  Text('Version ${info.version} (build $build)'),
+                ],
+              );
+            },
+            loading: () => const Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(appName),
+                SizedBox(height: 8),
+                Text('Loading version...'),
+              ],
+            ),
+            error: (_, _) => const Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(appName),
+                SizedBox(height: 8),
+                Text('Version unavailable'),
+              ],
+            ),
+          );
+
+          return AlertDialog(
+            title: const Text('About $appName'),
+            content: content,
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('Close'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
