@@ -27,6 +27,7 @@ final _sidebarProvider = NotifierProvider<_Sidebar, bool>(_Sidebar.new);
 final desktopScreenshotProvider = Provider<native_capture.Screenshot>(
   (ref) => native_capture.Screenshot.instance,
 );
+final paintLauncherProvider = Provider<PaintLauncher>((ref) => PaintLauncher());
 
 enum ViewerCaptureMode { region, window, screen }
 
@@ -67,6 +68,7 @@ class _ViewerPageState extends ConsumerState<ViewerPage> with WindowListener {
   bool _loading = false;
   String? _error;
   bool _hasCapture = false;
+  String? _savedCapturePath;
   bool _capturing = false;
   bool _isMaximized = false;
   bool _toolbarVisible = true;
@@ -297,6 +299,7 @@ class _ViewerPageState extends ConsumerState<ViewerPage> with WindowListener {
           _error = null;
           _loading = false;
           _hasCapture = false;
+          _savedCapturePath = null;
           _selectedStamp = null;
         } else if (deletedCurrent) {
           if (_index >= _files.length) _index = _files.length - 1;
@@ -601,10 +604,11 @@ class _ViewerPageState extends ConsumerState<ViewerPage> with WindowListener {
           _bytes = null;
           _dimensions = null;
           _details = const ImageDetails();
-          _pixel.value = 'Pixel ?';
+          _pixel.value = 'Pixel —';
           _error = null;
           _loading = false;
           _hasCapture = false;
+          _savedCapturePath = null;
         }
       });
       final settings = ref.read(appSettingsProvider);
@@ -686,6 +690,7 @@ class _ViewerPageState extends ConsumerState<ViewerPage> with WindowListener {
       _bytes = null;
       _dimensions = null;
       _hasCapture = false;
+      _savedCapturePath = null;
       _details = const ImageDetails();
       _pixel.value = 'Pixel —';
     });
@@ -764,9 +769,10 @@ class _ViewerPageState extends ConsumerState<ViewerPage> with WindowListener {
         _bytes = bytes;
         _dimensions = dimensions;
         _hasCapture = true;
+        _savedCapturePath = null;
         _error = null;
         _loading = false;
-        _pixel.value = 'Pixel ?';
+        _pixel.value = 'Pixel —';
       });
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -856,23 +862,26 @@ class _ViewerPageState extends ConsumerState<ViewerPage> with WindowListener {
     }
   }
 
+  String _captureFileName() {
+    final now = DateTime.now();
+    String twoDigits(int value) => value.toString().padLeft(2, '0');
+    return 'sanc_viewer_${now.year}${twoDigits(now.month)}'
+        '${twoDigits(now.day)}_${twoDigits(now.hour)}${twoDigits(now.minute)}'
+        '${twoDigits(now.second)}.png';
+  }
+
   Future<void> _saveCapture() async {
     if (!_hasCapture || _bytes == null) return;
     try {
-      final now = DateTime.now();
-      String twoDigits(int value) => value.toString().padLeft(2, '0');
-      final fileName =
-          'sanc_viewer_${now.year}${twoDigits(now.month)}'
-          '${twoDigits(now.day)}_${twoDigits(now.hour)}${twoDigits(now.minute)}'
-          '${twoDigits(now.second)}.png';
       final location = await getSaveLocation(
-        suggestedName: fileName,
+        suggestedName: _captureFileName(),
         acceptedTypeGroups: [
           XTypeGroup(label: 'PNG image', extensions: ['png']),
         ],
       );
       if (location == null) return;
       await File(location.path).writeAsBytes(_bytes!, flush: true);
+      _savedCapturePath = location.path;
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Saved capture to ${location.path}')),
@@ -882,6 +891,29 @@ class _ViewerPageState extends ConsumerState<ViewerPage> with WindowListener {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Could not save the capture.')),
       );
+    }
+  }
+
+  Future<void> _openCaptureInPaint() async {
+    if (!_hasCapture || _bytes == null) return;
+    try {
+      var targetPath = _savedCapturePath;
+      if (targetPath == null || !await File(targetPath).exists()) {
+        targetPath =
+            '${Directory.systemTemp.path}${Platform.pathSeparator}${_captureFileName()}';
+        await File(targetPath).writeAsBytes(_bytes!, flush: true);
+      }
+      final launched = await ref.read(paintLauncherProvider).open(targetPath);
+      if (!mounted || launched) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text('Could not open Paint.')));
+    } catch (error) {
+      m.err('Open in Paint failed: $error');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text('Could not open Paint.')));
     }
   }
 
@@ -1283,7 +1315,7 @@ class _ViewerPageState extends ConsumerState<ViewerPage> with WindowListener {
               return SizedBox(
                 width: 64,
                 child: Text(
-                  _bytes == null ? '?' : '${(scale * 100).toStringAsFixed(0)}%',
+                  _bytes == null ? '—' : '${(scale * 100).toStringAsFixed(0)}%',
                   key: const ValueKey('zoom-percentage'),
                   textAlign: TextAlign.center,
                 ),
@@ -1358,6 +1390,17 @@ class _ViewerPageState extends ConsumerState<ViewerPage> with WindowListener {
               icon: Icon(Icons.save_alt_rounded, size: 18),
               label: Text('Save'),
             ),
+            if (!kIsWeb && Platform.isWindows) ...[
+              const SizedBox(width: 8),
+              Tooltip(
+                message: 'Edit capture in Paint',
+                child: OutlinedButton.icon(
+                  onPressed: _openCaptureInPaint,
+                  icon: const Icon(Icons.brush_rounded, size: 18),
+                  label: const Text('Paint'),
+                ),
+              ),
+            ],
           ],
         ],
       ),
@@ -1586,7 +1629,7 @@ class _ViewerPageState extends ConsumerState<ViewerPage> with WindowListener {
                   transformationController: _transform,
                   minScale: 0.00001,
                   maxScale: 256,
-                  onInteractionUpdate: (_) => _pixel.value = 'Pixel ?',
+                  onInteractionUpdate: (_) => _pixel.value = 'Pixel —',
                   child: Stack(
                     fit: StackFit.expand,
                     children: [

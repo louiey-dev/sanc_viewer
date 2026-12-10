@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sanc_viewer/app_settings.dart';
 import 'package:sanc_viewer/image_playback.dart';
 import 'package:sanc_viewer/viewer_page.dart';
+import 'package:sanc_viewer/viewer_support.dart';
 import 'package:window_manager/window_manager.dart';
 import 'test_images.dart';
 
@@ -26,6 +27,17 @@ class _Capture extends Fake implements native_capture.Screenshot {
     calls++;
     this.mode = mode;
     if (fail) throw PlatformException(code: 'CAPTURE_FAILED');
+    return result;
+  }
+}
+
+class _FakePaintLauncher extends PaintLauncher {
+  bool result = true;
+  final List<String> openedPaths = [];
+
+  @override
+  Future<bool> open(String imagePath) async {
+    openedPaths.add(imagePath);
     return result;
   }
 }
@@ -109,6 +121,9 @@ void main() {
       expect(events, contains('minimize'));
       expect(events, contains('show'));
       expect(find.text('Save'), successful ? findsOneWidget : findsNothing);
+      if (Platform.isWindows) {
+        expect(find.text('Paint'), successful ? findsOneWidget : findsNothing);
+      }
       expect(
         find.byType(PlaybackImage),
         successful ? findsOneWidget : findsNothing,
@@ -162,6 +177,73 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'Paint button launches Paint with captured image and reports failure',
+    (tester) async {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        windowChannel,
+        (call) async => call.method.startsWith('is') ? false : true,
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          windowChannel,
+          null,
+        ),
+      );
+      final capturedBytes = twoFrameGif();
+      final capture = _Capture(
+        native_capture.CapturedData(width: 1, height: 1, bytes: capturedBytes),
+      );
+      final paintLauncher = _FakePaintLauncher();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            desktopScreenshotProvider.overrideWithValue(capture),
+            paintLauncherProvider.overrideWithValue(paintLauncher),
+          ],
+          child: const MaterialApp(home: ViewerPage()),
+        ),
+      );
+      expect(find.text('Paint'), findsNothing);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await pumpCapture(tester);
+
+      expect(find.text('Save'), findsOneWidget);
+      expect(find.text('Paint'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('Paint'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Paint'));
+      await spin(tester);
+
+      expect(paintLauncher.openedPaths, hasLength(1));
+      final openedFile = File(paintLauncher.openedPaths.single);
+      addTearDown(() {
+        if (openedFile.existsSync()) openedFile.deleteSync();
+      });
+      expect(openedFile.existsSync(), isTrue);
+      expect(openedFile.readAsBytesSync(), capturedBytes);
+
+      paintLauncher.result = false;
+      await tester.tap(find.text('Paint'));
+      await spin(tester);
+      expect(find.text('Could not open Paint.'), findsOneWidget);
+      for (final path in paintLauncher.openedPaths) {
+        final file = File(path);
+        if (file.existsSync()) file.deleteSync();
+      }
+
+      await tester.pumpWidget(const SizedBox());
+      expect(tester.takeException(), isNull);
+    },
+    skip: !Platform.isWindows,
+  );
   testWidgets('A completed non-looping GIF can be replayed', (tester) async {
     final bytes = twoFrameGif().toList()..removeRange(19, 38);
     final playback = ImagePlayback();

@@ -62,3 +62,20 @@ class TransparencyGrid extends CustomPainter {
   @override
   bool shouldRepaint(TransparencyGrid oldDelegate) => false;
 }
+
+/// Launches Microsoft Paint on Windows with the given image file.
+class PaintLauncher {
+  Future<bool> open(String imagePath) async {
+    if (!Platform.isWindows) return false;
+    try {
+      await Process.start(
+        'mspaint.exe',
+        [imagePath],
+        mode: ProcessStartMode.detached,
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+}
