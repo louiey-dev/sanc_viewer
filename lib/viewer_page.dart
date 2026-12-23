@@ -1134,6 +1134,18 @@ class _ViewerPageState extends ConsumerState<ViewerPage> with WindowListener {
       builder: (context) => Consumer(
         builder: (context, ref, _) {
           final packageInfoAsync = ref.watch(packageInfoProvider);
+          final linkStyle = TextStyle(
+            color: Theme.of(context).colorScheme.primary,
+            decoration: TextDecoration.underline,
+            decorationColor: Theme.of(context).colorScheme.primary,
+          );
+          final repoLink = InkWell(
+            onTap: () => launchUrl(
+              Uri.parse(appRepositoryUrl),
+              mode: LaunchMode.externalApplication,
+            ),
+            child: Text(appRepositoryUrl, style: linkStyle),
+          );
           final content = packageInfoAsync.when(
             data: (info) {
               final name = info.appName.isNotEmpty ? info.appName : appName;
@@ -1147,25 +1159,31 @@ class _ViewerPageState extends ConsumerState<ViewerPage> with WindowListener {
                   Text(name),
                   const SizedBox(height: 8),
                   Text('Version ${info.version} (build $build)'),
+                  const SizedBox(height: 8),
+                  repoLink,
                 ],
               );
             },
-            loading: () => const Column(
+            loading: () => Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(appName),
-                SizedBox(height: 8),
-                Text('Loading version...'),
+                const Text(appName),
+                const SizedBox(height: 8),
+                const Text('Loading version...'),
+                const SizedBox(height: 8),
+                repoLink,
               ],
             ),
-            error: (_, _) => const Column(
+            error: (_, _) => Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(appName),
-                SizedBox(height: 8),
-                Text('Version unavailable'),
+                const Text(appName),
+                const SizedBox(height: 8),
+                const Text('Version unavailable'),
+                const SizedBox(height: 8),
+                repoLink,
               ],
             ),
           );
@@ -1586,24 +1604,23 @@ class _ViewerPageState extends ConsumerState<ViewerPage> with WindowListener {
                   child: Text('Capture screen'),
                 ),
               ],
-              builder: (context, controller, child) => OutlinedButton.icon(
+              builder: (context, controller, child) => IconButton.outlined(
                 onPressed: () =>
                     controller.isOpen ? controller.close() : controller.open(),
-                icon: Icon(Icons.crop_free_rounded, size: 18),
-                label: Text('Capture'),
+                icon: const Icon(Icons.crop_free_rounded, size: 18),
               ),
             ),
           ),
           const SizedBox(width: 8),
           if (_recording)
-            FilledButton.icon(
-              style: FilledButton.styleFrom(
+            IconButton.filled(
+              tooltip: 'Stop recording',
+              style: IconButton.styleFrom(
                 backgroundColor: Theme.of(context).colorScheme.error,
                 foregroundColor: Theme.of(context).colorScheme.onError,
               ),
               onPressed: _stopRecording,
               icon: const Icon(Icons.stop_rounded, size: 18),
-              label: const Text('Stop'),
             )
           else
             Tooltip(
@@ -1660,11 +1677,10 @@ class _ViewerPageState extends ConsumerState<ViewerPage> with WindowListener {
                     ),
                   ),
                 ],
-                builder: (context, controller, child) => OutlinedButton.icon(
+                builder: (context, controller, child) => IconButton.outlined(
                   onPressed: () =>
                       controller.isOpen ? controller.close() : controller.open(),
                   icon: const Icon(Icons.fiber_manual_record_rounded, size: 18),
-                  label: const Text('Record'),
                 ),
               ),
             ),

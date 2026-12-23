@@ -101,7 +101,7 @@ void main() {
         ),
       );
       if (outcome == 'screen' || outcome == 'window') {
-        await tester.tap(find.text('Capture'));
+        await tester.tap(find.byIcon(Icons.crop_free_rounded));
         await tester.pump();
         await tester.tap(
           find.text(
