@@ -16,6 +16,7 @@
   - [x] capture region/active window
   - [x] ctrl+c key should copy captured image
   - [x] save button
+  - [x] show region area when using region capture (need to show line, vertical/horizontal)
 - [x] drag and drop image
 - [x] 100% 배율과 현재 확대율 표시
 - [x] sidebar 에 이미지 thumbnail 로 표시 옵션(파일-썸내일, EXPLORER 옆에 버튼 추가)
@@ -31,3 +32,6 @@
   - [x] Open geo info with the selected map
 - [x] Move into File/Config menu
   - [x] File associations/Light mode/dark mode
+- [ ] Full Screen/Window/Region recording
+  - [ ] mp4 recording
+  - [ ] gif recording with frame rate config

@@ -204,6 +204,8 @@ HBITMAP CaptureScreenToBitmap(int* width, int* height, bool includeCursor) {
 struct SelectionState {
   POINT startPoint;
   POINT currentPoint;
+  POINT cursorPoint;
+  bool hasCursorPoint;
   bool isSelecting;
   bool cancelled;
   RECT selectedRect;
@@ -228,18 +230,23 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
       g_selectionState->startPoint.x = GET_X_LPARAM(lParam);
       g_selectionState->startPoint.y = GET_Y_LPARAM(lParam);
       g_selectionState->currentPoint = g_selectionState->startPoint;
+      g_selectionState->cursorPoint = g_selectionState->startPoint;
+      g_selectionState->hasCursorPoint = true;
       g_selectionState->isSelecting = true;
       SetCapture(hwnd);
-      InvalidateRect(hwnd, nullptr, TRUE);
+      InvalidateRect(hwnd, nullptr, FALSE);
       return 0;
     }
     
     case WM_MOUSEMOVE: {
-      if (g_selectionState->isSelecting) {
-        // Update current point and redraw
-        g_selectionState->currentPoint.x = GET_X_LPARAM(lParam);
-        g_selectionState->currentPoint.y = GET_Y_LPARAM(lParam);
-        InvalidateRect(hwnd, nullptr, TRUE);
+      if (!g_selectionState->selectWindow) {
+        g_selectionState->cursorPoint.x = GET_X_LPARAM(lParam);
+        g_selectionState->cursorPoint.y = GET_Y_LPARAM(lParam);
+        g_selectionState->hasCursorPoint = true;
+        if (g_selectionState->isSelecting) {
+          g_selectionState->currentPoint = g_selectionState->cursorPoint;
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
       }
       return 0;
     }
@@ -317,28 +324,81 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
       FillRect(hdcMem, &clientRect, hBrush);
       DeleteObject(hBrush);
       
+      const bool hasSelection =
+          !g_selectionState->selectWindow &&
+          (g_selectionState->isSelecting ||
+           (g_selectionState->selectedRect.right >
+            g_selectionState->selectedRect.left));
+
+      // Draw full-screen vertical and horizontal guide lines in region mode
+      if (!g_selectionState->selectWindow) {
+        HPEN hGuidePen = CreatePen(PS_DASH, 1, RGB(0, 200, 255));
+        HPEN hOldGuidePen =
+            static_cast<HPEN>(SelectObject(hdcMem, hGuidePen));
+        int oldBkMode = SetBkMode(hdcMem, TRANSPARENT);
+
+        auto drawVerticalLine = [&](int lineX) {
+          MoveToEx(hdcMem, lineX, 0, nullptr);
+          LineTo(hdcMem, lineX, height);
+        };
+        auto drawHorizontalLine = [&](int lineY) {
+          MoveToEx(hdcMem, 0, lineY, nullptr);
+          LineTo(hdcMem, width, lineY);
+        };
+
+        if (hasSelection) {
+          int left = min(g_selectionState->startPoint.x,
+                         g_selectionState->currentPoint.x);
+          int top = min(g_selectionState->startPoint.y,
+                        g_selectionState->currentPoint.y);
+          int right = max(g_selectionState->startPoint.x,
+                          g_selectionState->currentPoint.x);
+          int bottom = max(g_selectionState->startPoint.y,
+                           g_selectionState->currentPoint.y);
+
+          drawVerticalLine(left);
+          if (right != left) {
+            drawVerticalLine(right);
+          }
+          drawHorizontalLine(top);
+          if (bottom != top) {
+            drawHorizontalLine(bottom);
+          }
+        } else if (g_selectionState->hasCursorPoint) {
+          drawVerticalLine(g_selectionState->cursorPoint.x);
+          drawHorizontalLine(g_selectionState->cursorPoint.y);
+        }
+
+        SetBkMode(hdcMem, oldBkMode);
+        SelectObject(hdcMem, hOldGuidePen);
+        DeleteObject(hGuidePen);
+      }
+
       // Draw selection rectangle if selecting
-      if (g_selectionState->isSelecting || 
-          (g_selectionState->selectedRect.right > g_selectionState->selectedRect.left)) {
+      if (hasSelection) {
         int left = min(g_selectionState->startPoint.x, g_selectionState->currentPoint.x);
         int top = min(g_selectionState->startPoint.y, g_selectionState->currentPoint.y);
         int right = max(g_selectionState->startPoint.x, g_selectionState->currentPoint.x);
         int bottom = max(g_selectionState->startPoint.y, g_selectionState->currentPoint.y);
         
-        RECT selRect = {left, top, right, bottom};
-        
-        // Clear selection area (make it visible)
-        HBRUSH hClearBrush = CreateSolidBrush(RGB(255, 255, 255));
-        FillRect(hdcMem, &selRect, hClearBrush);
-        DeleteObject(hClearBrush);
-        
-        // Draw border around selection
-        HPEN hPen = CreatePen(PS_SOLID, 2, RGB(0, 120, 215)); // Blue border
-        HPEN hOldPen = static_cast<HPEN>(SelectObject(hdcMem, hPen));
-        SelectObject(hdcMem, GetStockObject(NULL_BRUSH));
-        Rectangle(hdcMem, left, top, right, bottom);
-        SelectObject(hdcMem, hOldPen);
-        DeleteObject(hPen);
+        if (right > left && bottom > top) {
+          RECT selRect = {left, top, right, bottom};
+          
+          // Clear selection area (make it visible)
+          HBRUSH hClearBrush = CreateSolidBrush(RGB(255, 255, 255));
+          FillRect(hdcMem, &selRect, hClearBrush);
+          DeleteObject(hClearBrush);
+          
+          // Draw border around selection
+          HPEN hPen = CreatePen(PS_SOLID, 2, RGB(0, 120, 215)); // Blue border
+          HPEN hOldPen = static_cast<HPEN>(SelectObject(hdcMem, hPen));
+          HBRUSH hOldBrush = static_cast<HBRUSH>(
+              SelectObject(hdcMem, GetStockObject(NULL_BRUSH)));
+          Rectangle(hdcMem, left, top, right, bottom);
+          SelectObject(hdcMem, hOldBrush);
+          SelectObject(hdcMem, hOldPen);
+          DeleteObject(hPen);
+        }
       }
       
       // Copy buffer to screen
@@ -415,6 +475,16 @@ HBITMAP CaptureRegionToBitmap(int* width, int* height, int* x, int* y,
     UnregisterClass(className, GetModuleHandle(nullptr));
     g_selectionState = nullptr;
     return nullptr;
+  }
+
+  // Initialize cursor position so crosshair guide lines appear immediately
+  if (!selectWindow) {
+    POINT initialCursor = {};
+    if (GetCursorPos(&initialCursor) &&
+        ScreenToClient(hwndOverlay, &initialCursor)) {
+      state.cursorPoint = initialCursor;
+      state.hasCursorPoint = true;
+    }
   }
   
   // Set semi-transparent background (50% opacity)
