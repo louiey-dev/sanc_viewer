@@ -19,6 +19,10 @@ class _Capture extends Fake implements native_capture.Screenshot {
   native_capture.ScreenshotMode? mode;
 
   @override
+  Stream<native_capture.RecordingResult> get onRecordingFinished =>
+      const Stream<native_capture.RecordingResult>.empty();
+
+  @override
   Future<native_capture.CapturedData?> capture({
     required native_capture.ScreenshotMode mode,
     bool includeCursor = false,

@@ -30,6 +30,23 @@ class MockScreenshotPlatform
     return _mockResult;
   }
 
+  @override
+  Future<RecordingSession?> startRecording({
+    required ScreenshotMode mode,
+    required RecordingFormat format,
+    required String outputPath,
+    int fps = 30,
+    bool includeAudio = true,
+    bool includeCursor = true,
+  }) async => null;
+
+  @override
+  Future<RecordingResult?> stopRecording() async => null;
+
+  @override
+  Stream<RecordingResult> get onRecordingFinished =>
+      const Stream<RecordingResult>.empty();
+
   ScreenshotMode? get capturedMode => _capturedMode;
   bool? get capturedIncludeCursor => _capturedIncludeCursor;
   int? get capturedDisplayId => _capturedDisplayId;

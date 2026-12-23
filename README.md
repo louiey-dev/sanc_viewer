@@ -266,6 +266,13 @@ Release 폴더의 실행 파일 하나만 따로 전달하지 않습니다.
 
 ### History
 
+#### v0.3.0 (2026-12-23)
+
+- 화면 녹화기능 추가
+  - mp4/gif 녹화
+  - region/window/screen 녹화
+  - 메뉴에서 frame rate 설정 가능
+
 #### v0.2.6 (2026-12-23)
 
 - Region capture 시 좌우로 선을 표시하여 capture 영역을 알아보기 편하게 수정함

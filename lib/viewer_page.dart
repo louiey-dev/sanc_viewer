@@ -68,8 +68,11 @@ class _ViewerPageState extends ConsumerState<ViewerPage> with WindowListener {
   bool _loading = false;
   String? _error;
   bool _hasCapture = false;
+  String _captureExtension = 'png';
   String? _savedCapturePath;
   bool _capturing = false;
+  bool _recording = false;
+  StreamSubscription<native_capture.RecordingResult>? _recordingSub;
   bool _isMaximized = false;
   bool _toolbarVisible = true;
   bool _thumbnails = false;
@@ -116,6 +119,7 @@ class _ViewerPageState extends ConsumerState<ViewerPage> with WindowListener {
 
   @override
   void dispose() {
+    _recordingSub?.cancel();
     windowManager.removeListener(this);
     _folderMonitor.stop();
     _playback.dispose();
@@ -769,6 +773,7 @@ class _ViewerPageState extends ConsumerState<ViewerPage> with WindowListener {
         _bytes = bytes;
         _dimensions = dimensions;
         _hasCapture = true;
+        _captureExtension = 'png';
         _savedCapturePath = null;
         _error = null;
         _loading = false;
@@ -862,21 +867,227 @@ class _ViewerPageState extends ConsumerState<ViewerPage> with WindowListener {
     }
   }
 
-  String _captureFileName() {
+  Future<void> _startRecording(
+    ViewerCaptureMode mode,
+    native_capture.RecordingFormat format,
+  ) async {
+    if (_capturing || _recording) return;
+    _recordingSub ??= ref
+        .read(desktopScreenshotProvider)
+        .onRecordingFinished
+        .listen(_handleRecordingFinished);
+    _capturing = true;
+    var minimized = false;
+    var started = false;
+    try {
+      final settings = ref.read(appSettingsProvider);
+      final ext = format == native_capture.RecordingFormat.gif ? 'gif' : 'mp4';
+      final fps = format == native_capture.RecordingFormat.gif
+          ? settings.gifFps
+          : settings.mp4Fps;
+      final tempPath =
+          '${Directory.systemTemp.path}${Platform.pathSeparator}${_captureFileName(extension: ext, prefix: 'sanc_recording')}';
+
+      await windowManager.minimize();
+      minimized = true;
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+
+      final session = await ref
+          .read(desktopScreenshotProvider)
+          .startRecording(
+            mode: switch (mode) {
+              ViewerCaptureMode.screen => native_capture.ScreenshotMode.screen,
+              ViewerCaptureMode.region => native_capture.ScreenshotMode.region,
+              ViewerCaptureMode.window => native_capture.ScreenshotMode.window,
+            },
+            format: format,
+            outputPath: tempPath,
+            fps: fps,
+            includeAudio:
+                format == native_capture.RecordingFormat.mp4 &&
+                settings.recordAudio,
+            includeCursor: true,
+          );
+      if (!mounted) return;
+      if (session != null) {
+        started = true;
+        setState(() => _recording = true);
+      }
+    } catch (error) {
+      m.err('Start recording failed: $error');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Recording failed to start. Please try again.'),
+          ),
+        );
+      }
+    } finally {
+      _capturing = false;
+      if (minimized && !started) {
+        try {
+          await windowManager.show();
+          await windowManager.focus();
+        } catch (error) {
+          m.err('Could not restore window after recording cancel: $error');
+        }
+      }
+    }
+  }
+
+  Future<void> _stopRecording() async {
+    if (!_recording) return;
+    try {
+      final result = await ref.read(desktopScreenshotProvider).stopRecording();
+      if (result != null) {
+        await _handleRecordingFinished(result);
+      } else if (mounted) {
+        setState(() => _recording = false);
+      }
+    } catch (error) {
+      m.err('Stop recording failed: $error');
+      if (mounted) {
+        setState(() => _recording = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not stop recording cleanly.')),
+        );
+      }
+    }
+  }
+
+  Future<void> _handleRecordingFinished(
+    native_capture.RecordingResult result,
+  ) async {
+    if (!mounted) return;
+    if (_recording) {
+      setState(() => _recording = false);
+    }
+    try {
+      await windowManager.show();
+      await windowManager.focus();
+    } catch (error) {
+      m.err('Could not restore window after recording: $error');
+    }
+    if (!mounted) return;
+    if (!result.success || result.outputPath.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            result.error?.isNotEmpty == true
+                ? 'Recording failed: ${result.error}'
+                : 'Recording failed.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    if (result.format == native_capture.RecordingFormat.gif) {
+      try {
+        final file = File(result.outputPath);
+        final bytes = await file.readAsBytes();
+        final codec = await ui.instantiateImageCodec(bytes);
+        late final Size dimensions;
+        try {
+          final frame = await codec.getNextFrame();
+          dimensions = Size(
+            frame.image.width.toDouble(),
+            frame.image.height.toDouble(),
+          );
+          frame.image.dispose();
+        } finally {
+          codec.dispose();
+        }
+        if (!mounted) return;
+        _transform.value = Matrix4.identity();
+        setState(() {
+          _bytes = bytes;
+          _dimensions = dimensions;
+          _hasCapture = true;
+          _captureExtension = 'gif';
+          _savedCapturePath = result.outputPath;
+          _error = null;
+          _loading = false;
+          _pixel.value = 'Pixel —';
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('GIF recording ready. Use Save to export the GIF.'),
+          ),
+        );
+      } catch (error) {
+        m.err('Could not load recorded GIF: $error');
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Recorded GIF saved to ${result.outputPath}')),
+          );
+        }
+      }
+    } else {
+      try {
+        final location = await getSaveLocation(
+          suggestedName: _captureFileName(
+            extension: 'mp4',
+            prefix: 'sanc_recording',
+          ),
+          acceptedTypeGroups: [
+            const XTypeGroup(label: 'MP4 video', extensions: ['mp4']),
+          ],
+        );
+        if (!mounted) return;
+        if (location != null) {
+          final source = File(result.outputPath);
+          await source.copy(location.path);
+          if (source.existsSync()) {
+            await source.delete();
+          }
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Saved MP4 recording to ${location.path}')),
+          );
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('MP4 recording kept at ${result.outputPath}'),
+            ),
+          );
+        }
+      } catch (error) {
+        m.err('Could not save MP4 recording: $error');
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('MP4 recording saved to ${result.outputPath}'),
+            ),
+          );
+        }
+      }
+    }
+  }
+
+  String _captureFileName({
+    String? extension,
+    String prefix = 'sanc_viewer',
+  }) {
     final now = DateTime.now();
     String twoDigits(int value) => value.toString().padLeft(2, '0');
-    return 'sanc_viewer_${now.year}${twoDigits(now.month)}'
+    final ext = extension ?? _captureExtension;
+    return '${prefix}_${now.year}${twoDigits(now.month)}'
         '${twoDigits(now.day)}_${twoDigits(now.hour)}${twoDigits(now.minute)}'
-        '${twoDigits(now.second)}.png';
+        '${twoDigits(now.second)}.$ext';
   }
 
   Future<void> _saveCapture() async {
     if (!_hasCapture || _bytes == null) return;
     try {
+      final isGif = _captureExtension == 'gif';
       final location = await getSaveLocation(
         suggestedName: _captureFileName(),
         acceptedTypeGroups: [
-          XTypeGroup(label: 'PNG image', extensions: ['png']),
+          XTypeGroup(
+            label: isGif ? 'GIF animation' : 'PNG image',
+            extensions: [isGif ? 'gif' : 'png'],
+          ),
         ],
       );
       if (location == null) return;
@@ -1383,6 +1594,80 @@ class _ViewerPageState extends ConsumerState<ViewerPage> with WindowListener {
               ),
             ),
           ),
+          const SizedBox(width: 8),
+          if (_recording)
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(context).colorScheme.error,
+                foregroundColor: Theme.of(context).colorScheme.onError,
+              ),
+              onPressed: _stopRecording,
+              icon: const Icon(Icons.stop_rounded, size: 18),
+              label: const Text('Stop'),
+            )
+          else
+            Tooltip(
+              message: 'Record screen, window, or region (MP4 / GIF)',
+              child: MenuAnchor(
+                menuChildren: [
+                  MenuItemButton(
+                    onPressed: () => _startRecording(
+                      ViewerCaptureMode.region,
+                      native_capture.RecordingFormat.mp4,
+                    ),
+                    child: const Text('Record region (MP4)'),
+                  ),
+                  MenuItemButton(
+                    onPressed: () => _startRecording(
+                      ViewerCaptureMode.window,
+                      native_capture.RecordingFormat.mp4,
+                    ),
+                    child: const Text('Record window (MP4)'),
+                  ),
+                  MenuItemButton(
+                    onPressed: () => _startRecording(
+                      ViewerCaptureMode.screen,
+                      native_capture.RecordingFormat.mp4,
+                    ),
+                    child: const Text('Record screen (MP4)'),
+                  ),
+                  const Divider(height: 1),
+                  MenuItemButton(
+                    onPressed: () => _startRecording(
+                      ViewerCaptureMode.region,
+                      native_capture.RecordingFormat.gif,
+                    ),
+                    child: Text(
+                      'Record region (GIF, ${ref.read(appSettingsProvider).gifFps} fps)',
+                    ),
+                  ),
+                  MenuItemButton(
+                    onPressed: () => _startRecording(
+                      ViewerCaptureMode.window,
+                      native_capture.RecordingFormat.gif,
+                    ),
+                    child: Text(
+                      'Record window (GIF, ${ref.read(appSettingsProvider).gifFps} fps)',
+                    ),
+                  ),
+                  MenuItemButton(
+                    onPressed: () => _startRecording(
+                      ViewerCaptureMode.screen,
+                      native_capture.RecordingFormat.gif,
+                    ),
+                    child: Text(
+                      'Record screen (GIF, ${ref.read(appSettingsProvider).gifFps} fps)',
+                    ),
+                  ),
+                ],
+                builder: (context, controller, child) => OutlinedButton.icon(
+                  onPressed: () =>
+                      controller.isOpen ? controller.close() : controller.open(),
+                  icon: const Icon(Icons.fiber_manual_record_rounded, size: 18),
+                  label: const Text('Record'),
+                ),
+              ),
+            ),
           if (_hasCapture) ...[
             SizedBox(width: 8),
             OutlinedButton.icon(

@@ -15,16 +15,26 @@ class ConfigDialog extends ConsumerStatefulWidget {
 }
 
 class _ConfigDialogState extends ConsumerState<ConfigDialog> {
+  static const _gifFpsOptions = [5, 10, 15, 20, 25, 30];
+  static const _mp4FpsOptions = [15, 24, 30, 60];
+
   final _availability = <MapService, bool>{};
   late MapService _selected;
   late ThemeMode _themeMode;
+  late int _gifFps;
+  late int _mp4Fps;
+  late bool _recordAudio;
   bool _checking = true;
 
   @override
   void initState() {
     super.initState();
-    _selected = ref.read(appSettingsProvider).mapService;
+    final settings = ref.read(appSettingsProvider);
+    _selected = settings.mapService;
     _themeMode = ref.read(themeModeProvider);
+    _gifFps = _gifFpsOptions.contains(settings.gifFps) ? settings.gifFps : 10;
+    _mp4Fps = _mp4FpsOptions.contains(settings.mp4Fps) ? settings.mp4Fps : 30;
+    _recordAudio = settings.recordAudio;
     _check();
   }
 
@@ -79,6 +89,45 @@ class _ConfigDialogState extends ConsumerState<ConfigDialog> {
               ),
             ],
             const Divider(height: 24),
+            const Text('Recording'),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                const Expanded(child: Text('GIF frame rate')),
+                DropdownButton<int>(
+                  value: _gifFps,
+                  items: [
+                    for (final fps in _gifFpsOptions)
+                      DropdownMenuItem(value: fps, child: Text('$fps fps')),
+                  ],
+                  onChanged: (value) {
+                    if (value != null) setState(() => _gifFps = value);
+                  },
+                ),
+              ],
+            ),
+            Row(
+              children: [
+                const Expanded(child: Text('MP4 frame rate')),
+                DropdownButton<int>(
+                  value: _mp4Fps,
+                  items: [
+                    for (final fps in _mp4FpsOptions)
+                      DropdownMenuItem(value: fps, child: Text('$fps fps')),
+                  ],
+                  onChanged: (value) {
+                    if (value != null) setState(() => _mp4Fps = value);
+                  },
+                ),
+              ],
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Record system audio (MP4)'),
+              value: _recordAudio,
+              onChanged: (value) => setState(() => _recordAudio = value),
+            ),
+            const Divider(height: 24),
             const Text('Map for photo locations'),
             const SizedBox(height: 8),
             const Text(
@@ -123,7 +172,12 @@ class _ConfigDialogState extends ConsumerState<ConfigDialog> {
                 _availability[_selected] != true
             ? null
             : () {
-                ref.read(appSettingsProvider).update(mapService: _selected);
+                ref.read(appSettingsProvider).update(
+                  mapService: _selected,
+                  gifFps: _gifFps,
+                  mp4Fps: _mp4Fps,
+                  recordAudio: _recordAudio,
+                );
                 ref.read(themeModeProvider.notifier).setMode(_themeMode);
                 Navigator.pop(context, true);
               },

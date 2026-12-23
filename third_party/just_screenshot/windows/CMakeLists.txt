@@ -18,6 +18,9 @@ set(PLUGIN_NAME "just_screenshot_plugin")
 
 # Any new source files that you add to the plugin should be added here.
 list(APPEND PLUGIN_SOURCES
+  "gif_writer.h"
+  "screen_recorder.cpp"
+  "screen_recorder.h"
   "screenshot_plugin.cpp"
   "screenshot_plugin.h"
 )

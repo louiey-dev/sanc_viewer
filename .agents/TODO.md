@@ -32,6 +32,6 @@
   - [x] Open geo info with the selected map
 - [x] Move into File/Config menu
   - [x] File associations/Light mode/dark mode
-- [ ] Full Screen/Window/Region recording
-  - [ ] mp4 recording
-  - [ ] gif recording with frame rate config
+- [x] Full Screen/Window/Region recording
+  - [x] mp4 recording
+  - [x] gif recording with frame rate config

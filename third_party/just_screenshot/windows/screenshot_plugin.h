@@ -3,29 +3,24 @@
 
 #include <flutter/method_channel.h>
 #include <flutter/plugin_registrar_windows.h>
+#include <windows.h>
 
 #include <memory>
+#include <mutex>
+#include <optional>
+
+#include "screen_recorder.h"
 
 namespace screenshot {
 
-// Windows implementation of the screenshot plugin.
-// 
-// Error Codes (returned via MethodResult::Error):
-// - "cancelled": User cancelled the screenshot operation (ESC or right-click during region selection)
-// - "not_supported": Screenshot operation is not supported on this platform (non-Windows)
-// - "internal_error": Internal Windows API error occurred (BitBlt, WIC encoding, memory allocation failure)
-//                     Details contain Win32 error code (GetLastError) or error description
-// - "invalid_argument": Invalid parameters provided (missing 'mode', invalid mode value, invalid parameter types)
-//
-// Return Values:
-// - Success with Map: Screenshot captured successfully, contains 'width', 'height', 'bytes' (PNG)
-// - Success with null: User cancelled (region mode ESC/right-click) - not an error
-// - Error: Operation failed, see error codes above
+// Windows implementation of the screenshot & screen recording plugin.
 class ScreenshotPlugin : public flutter::Plugin {
  public:
   static void RegisterWithRegistrar(flutter::PluginRegistrarWindows *registrar);
 
-  ScreenshotPlugin();
+  explicit ScreenshotPlugin(
+      std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel =
+          nullptr);
 
   virtual ~ScreenshotPlugin();
 
@@ -33,15 +28,25 @@ class ScreenshotPlugin : public flutter::Plugin {
   ScreenshotPlugin(const ScreenshotPlugin&) = delete;
   ScreenshotPlugin& operator=(const ScreenshotPlugin&) = delete;
 
-  // Called when a method is called on this plugin's channel from Dart.
-  // 
   // Supported methods:
   // - "capture": Capture all monitors, a region, or a visible window
-  //   Parameters: { mode: "screen"|"region"|"window", includeCursor?: bool, displayId?: int }
-  //   Returns: { width: int, height: int, bytes: Uint8List } or null (if cancelled)
+  // - "startRecording": Start MP4 (with optional system audio) or GIF recording
+  // - "stopRecording": Stop an active recording and finalize output
   void HandleMethodCall(
       const flutter::MethodCall<flutter::EncodableValue> &method_call,
       std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
+
+ private:
+  void EnsureMessageWindow();
+  void NotifyRecordingFinished(const RecordingResult& result);
+  static LRESULT CALLBACK MessageWndProc(HWND hwnd, UINT msg, WPARAM wParam,
+                                         LPARAM lParam);
+
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
+  ScreenRecorder recorder_;
+  HWND message_hwnd_ = nullptr;
+  std::mutex finished_mutex_;
+  std::optional<RecordingResult> finished_result_;
 };
 
 }  // namespace screenshot

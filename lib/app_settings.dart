@@ -37,6 +37,25 @@ class AppSettings {
 
   bool get thumbnails => _values['thumbnails'] == true;
   bool get checkerboard => _values['checkerboard'] != false;
+  int get gifFps {
+    final value = _values['gifFps'];
+    if (value is num && value.isFinite) {
+      final fps = value.toInt();
+      if (fps >= 1 && fps <= 30) return fps;
+    }
+    return 10;
+  }
+
+  int get mp4Fps {
+    final value = _values['mp4Fps'];
+    if (value is num && value.isFinite) {
+      final fps = value.toInt();
+      if (fps >= 1 && fps <= 60) return fps;
+    }
+    return 30;
+  }
+
+  bool get recordAudio => _values['recordAudio'] != false;
   List<String> get recentFolders => (_values['recentFolders'] is List
       ? (_values['recentFolders'] as List).whereType<String>().take(10).toList()
       : <String>[]);
@@ -97,6 +116,9 @@ class AppSettings {
     bool? dark,
     bool? thumbnails,
     bool? checkerboard,
+    int? gifFps,
+    int? mp4Fps,
+    bool? recordAudio,
     Size? windowSize,
     bool? windowMaximized,
     bool? sidebar,
@@ -109,6 +131,13 @@ class AppSettings {
     if (mapService != null) _values['mapService'] = mapService.name;
     if (thumbnails != null) _values['thumbnails'] = thumbnails;
     if (checkerboard != null) _values['checkerboard'] = checkerboard;
+    if (gifFps != null && gifFps >= 1 && gifFps <= 30) {
+      _values['gifFps'] = gifFps;
+    }
+    if (mp4Fps != null && mp4Fps >= 1 && mp4Fps <= 60) {
+      _values['mp4Fps'] = mp4Fps;
+    }
+    if (recordAudio != null) _values['recordAudio'] = recordAudio;
     if (dark != null) _values['dark'] = dark;
     if (windowSize != null &&
         windowSize.width.isFinite &&

@@ -421,27 +421,73 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
   return DefWindowProc(hwnd, msg, wParam, lParam);
 }
 
-// Capture region with interactive overlay
-HBITMAP CaptureRegionToBitmap(int* width, int* height, int* x, int* y,
-                              bool* cancelled, bool selectWindow) {
+constexpr UINT kMsgRecordingFinished = WM_APP + 1;
+
+std::wstring Utf8ToWide(const std::string& utf8) {
+  if (utf8.empty()) return std::wstring();
+  const int len = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(),
+                                      static_cast<int>(utf8.size()), nullptr, 0);
+  if (len <= 0) return std::wstring();
+  std::wstring wide(static_cast<size_t>(len), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), static_cast<int>(utf8.size()),
+                      wide.data(), len);
+  return wide;
+}
+
+std::string WideToUtf8(const std::wstring& wide) {
+  if (wide.empty()) return std::string();
+  const int len = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(),
+                                      static_cast<int>(wide.size()), nullptr, 0,
+                                      nullptr, nullptr);
+  if (len <= 0) return std::string();
+  std::string utf8(static_cast<size_t>(len), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()),
+                      utf8.data(), len, nullptr, nullptr);
+  return utf8;
+}
+
+flutter::EncodableMap RecordingResultToMap(const RecordingResult& res) {
+  flutter::EncodableMap map;
+  map[flutter::EncodableValue("success")] = flutter::EncodableValue(res.success);
+  map[flutter::EncodableValue("outputPath")] =
+      flutter::EncodableValue(WideToUtf8(res.outputPath));
+  map[flutter::EncodableValue("width")] = flutter::EncodableValue(res.width);
+  map[flutter::EncodableValue("height")] = flutter::EncodableValue(res.height);
+  map[flutter::EncodableValue("durationMs")] =
+      flutter::EncodableValue(static_cast<int64_t>(res.durationMs));
+  map[flutter::EncodableValue("frameCount")] =
+      flutter::EncodableValue(res.frameCount);
+  map[flutter::EncodableValue("format")] = flutter::EncodableValue(
+      res.format == RecordingFormat::kGif ? "gif" : "mp4");
+  if (!res.errorMessage.empty()) {
+    map[flutter::EncodableValue("error")] =
+        flutter::EncodableValue(res.errorMessage);
+  }
+  return map;
+}
+
+// Interactive overlay to select a screen region or visible window.
+bool SelectCaptureTarget(bool selectWindow, RECT* outRect, HWND* outWindow,
+                         bool* cancelled) {
   *cancelled = false;
-  
+  if (outWindow) *outWindow = nullptr;
+
   // Set DPI awareness
   SetProcessDPIAware();
-  
+
   // An overlay at (0, 0) only covers the primary monitor.
   const int virtualX = GetSystemMetrics(SM_XVIRTUALSCREEN);
   const int virtualY = GetSystemMetrics(SM_YVIRTUALSCREEN);
   const int screenWidth = GetSystemMetrics(SM_CXVIRTUALSCREEN);
   const int screenHeight = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-  
+
   // Initialize selection state
   SelectionState state = {};
   state.isSelecting = false;
   state.cancelled = false;
   state.selectWindow = selectWindow;
   g_selectionState = &state;
-  
+
   // Register window class
   const wchar_t* className = L"ScreenshotOverlayClass";
   WNDCLASSEX wc = {};
@@ -452,29 +498,25 @@ HBITMAP CaptureRegionToBitmap(int* width, int* height, int* x, int* y,
   wc.hCursor = LoadCursor(nullptr, IDC_CROSS);
   wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
   wc.lpszClassName = className;
-  
+
   if (!RegisterClassEx(&wc)) {
     // Class might already be registered
     if (GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
       g_selectionState = nullptr;
-      return nullptr;
+      return false;
     }
   }
-  
+
   // Create fullscreen layered window
   HWND hwndOverlay = CreateWindowEx(
-    WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-    className,
-    L"Screenshot Overlay",
-    WS_POPUP,
-    virtualX, virtualY, screenWidth, screenHeight,
-    nullptr, nullptr, GetModuleHandle(nullptr), nullptr
-  );
-  
+      WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW, className,
+      L"Screenshot Overlay", WS_POPUP, virtualX, virtualY, screenWidth,
+      screenHeight, nullptr, nullptr, GetModuleHandle(nullptr), nullptr);
+
   if (!hwndOverlay) {
     UnregisterClass(className, GetModuleHandle(nullptr));
     g_selectionState = nullptr;
-    return nullptr;
+    return false;
   }
 
   // Initialize cursor position so crosshair guide lines appear immediately
@@ -486,48 +528,50 @@ HBITMAP CaptureRegionToBitmap(int* width, int* height, int* x, int* y,
       state.hasCursorPoint = true;
     }
   }
-  
+
   // Set semi-transparent background (50% opacity)
   SetLayeredWindowAttributes(hwndOverlay, 0, 128, LWA_ALPHA);
-  
+
   // Show overlay
   ShowWindow(hwndOverlay, SW_SHOW);
   UpdateWindow(hwndOverlay);
   SetForegroundWindow(hwndOverlay);
-  
+
   // Message loop
   MSG msg;
   while (GetMessage(&msg, nullptr, 0, 0)) {
     TranslateMessage(&msg);
     DispatchMessage(&msg);
   }
-  
+
   // Cleanup window
   UnregisterClass(className, GetModuleHandle(nullptr));
   // Wait for the compositor to remove the overlay before reading screen pixels.
   DwmFlush();
-  
+
   // Check if cancelled
   if (state.cancelled) {
     *cancelled = true;
     g_selectionState = nullptr;
-    return nullptr;
+    return false;
   }
-  
+
   RECT captureRect = state.selectedRect;
+  HWND targetWindow = nullptr;
   if (selectWindow) {
-    HWND target = WindowFromPoint(state.selectedWindowPoint);
-    target = target ? GetAncestor(target, GA_ROOT) : nullptr;
-    if (!target || target == GetDesktopWindow() || target == GetShellWindow()) {
+    targetWindow = WindowFromPoint(state.selectedWindowPoint);
+    targetWindow = targetWindow ? GetAncestor(targetWindow, GA_ROOT) : nullptr;
+    if (!targetWindow || targetWindow == GetDesktopWindow() ||
+        targetWindow == GetShellWindow()) {
       *cancelled = true;
       g_selectionState = nullptr;
-      return nullptr;
+      return false;
     }
-    if (FAILED(DwmGetWindowAttribute(target, DWMWA_EXTENDED_FRAME_BOUNDS,
+    if (FAILED(DwmGetWindowAttribute(targetWindow, DWMWA_EXTENDED_FRAME_BOUNDS,
                                      &captureRect, sizeof(captureRect)))) {
-      if (!GetWindowRect(target, &captureRect)) {
+      if (!GetWindowRect(targetWindow, &captureRect)) {
         g_selectionState = nullptr;
-        return nullptr;
+        return false;
       }
     }
   } else {
@@ -541,61 +585,71 @@ HBITMAP CaptureRegionToBitmap(int* width, int* height, int* x, int* y,
   captureRect.bottom = min(captureRect.bottom, virtualY + screenHeight);
   const int selWidth = captureRect.right - captureRect.left;
   const int selHeight = captureRect.bottom - captureRect.top;
-  
+
+  g_selectionState = nullptr;
   if (selWidth <= 0 || selHeight <= 0) {
-    // Invalid selection
     *cancelled = true;
-    g_selectionState = nullptr;
+    return false;
+  }
+
+  *outRect = captureRect;
+  if (outWindow) *outWindow = targetWindow;
+  return true;
+}
+
+// Capture region with interactive overlay
+HBITMAP CaptureRegionToBitmap(int* width, int* height, int* x, int* y,
+                              bool* cancelled, bool selectWindow) {
+  RECT captureRect = {};
+  if (!SelectCaptureTarget(selectWindow, &captureRect, nullptr, cancelled)) {
     return nullptr;
   }
-  
+
+  const int selWidth = captureRect.right - captureRect.left;
+  const int selHeight = captureRect.bottom - captureRect.top;
+
   // Capture the selected region
   HDC hdcScreen = GetDC(nullptr);
   if (!hdcScreen) {
-    g_selectionState = nullptr;
     return nullptr;
   }
-  
+
   HDC hdcMemory = CreateCompatibleDC(hdcScreen);
   if (!hdcMemory) {
     ReleaseDC(nullptr, hdcScreen);
-    g_selectionState = nullptr;
     return nullptr;
   }
-  
+
   HBITMAP hBitmap = CreateCompatibleBitmap(hdcScreen, selWidth, selHeight);
   if (!hBitmap) {
     DeleteDC(hdcMemory);
     ReleaseDC(nullptr, hdcScreen);
-    g_selectionState = nullptr;
     return nullptr;
   }
-  
+
   HBITMAP hOldBitmap = static_cast<HBITMAP>(SelectObject(hdcMemory, hBitmap));
-  
+
   // Copy selected region to bitmap
-  if (!BitBlt(hdcMemory, 0, 0, selWidth, selHeight, hdcScreen, 
-              captureRect.left, captureRect.top, SRCCOPY | CAPTUREBLT)) {
+  if (!BitBlt(hdcMemory, 0, 0, selWidth, selHeight, hdcScreen, captureRect.left,
+              captureRect.top, SRCCOPY | CAPTUREBLT)) {
     SelectObject(hdcMemory, hOldBitmap);
     DeleteObject(hBitmap);
     DeleteDC(hdcMemory);
     ReleaseDC(nullptr, hdcScreen);
-    g_selectionState = nullptr;
     return nullptr;
   }
-  
+
   // Restore and cleanup
   SelectObject(hdcMemory, hOldBitmap);
   DeleteDC(hdcMemory);
   ReleaseDC(nullptr, hdcScreen);
-  
+
   // Set output parameters
   *width = selWidth;
   *height = selHeight;
   *x = captureRect.left;
   *y = captureRect.top;
-  
-  g_selectionState = nullptr;
+
   return hBitmap;
 }
 
@@ -607,9 +661,10 @@ void ScreenshotPlugin::RegisterWithRegistrar(
           registrar->messenger(), "dev.flutter.screenshot",
           &flutter::StandardMethodCodec::GetInstance());
 
-  auto plugin = std::make_unique<ScreenshotPlugin>();
+  auto* channel_ptr = channel.get();
+  auto plugin = std::make_unique<ScreenshotPlugin>(std::move(channel));
 
-  channel->SetMethodCallHandler(
+  channel_ptr->SetMethodCallHandler(
       [plugin_pointer = plugin.get()](const auto &call, auto result) {
         plugin_pointer->HandleMethodCall(call, std::move(result));
       });
@@ -617,9 +672,74 @@ void ScreenshotPlugin::RegisterWithRegistrar(
   registrar->AddPlugin(std::move(plugin));
 }
 
-ScreenshotPlugin::ScreenshotPlugin() {}
+ScreenshotPlugin::ScreenshotPlugin(
+    std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel)
+    : channel_(std::move(channel)) {}
 
-ScreenshotPlugin::~ScreenshotPlugin() {}
+ScreenshotPlugin::~ScreenshotPlugin() {
+  if (recorder_.IsRecording()) {
+    recorder_.Stop();
+  }
+  if (message_hwnd_) {
+    DestroyWindow(message_hwnd_);
+    message_hwnd_ = nullptr;
+  }
+}
+
+void ScreenshotPlugin::EnsureMessageWindow() {
+  if (message_hwnd_) return;
+  const wchar_t* kClassName = L"SancScreenshotPluginMsgClass";
+  WNDCLASSEX wc = {};
+  wc.cbSize = sizeof(WNDCLASSEX);
+  wc.lpfnWndProc = MessageWndProc;
+  wc.hInstance = GetModuleHandle(nullptr);
+  wc.lpszClassName = kClassName;
+  RegisterClassEx(&wc);
+
+  message_hwnd_ = CreateWindowEx(0, kClassName, L"", 0, 0, 0, 0, 0,
+                                 HWND_MESSAGE, nullptr,
+                                 GetModuleHandle(nullptr), this);
+}
+
+void ScreenshotPlugin::NotifyRecordingFinished(const RecordingResult& result) {
+  {
+    std::lock_guard<std::mutex> lock(finished_mutex_);
+    finished_result_ = result;
+  }
+  if (message_hwnd_) {
+    PostMessage(message_hwnd_, kMsgRecordingFinished, 0, 0);
+  }
+}
+
+// static
+LRESULT CALLBACK ScreenshotPlugin::MessageWndProc(HWND hwnd, UINT msg,
+                                                  WPARAM wParam,
+                                                  LPARAM lParam) {
+  auto* self = reinterpret_cast<ScreenshotPlugin*>(
+      GetWindowLongPtr(hwnd, GWLP_USERDATA));
+  if (msg == WM_NCCREATE) {
+    auto* cs = reinterpret_cast<CREATESTRUCT*>(lParam);
+    SetWindowLongPtr(hwnd, GWLP_USERDATA,
+                     reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+    return TRUE;
+  }
+  if (msg == kMsgRecordingFinished && self) {
+    std::optional<RecordingResult> res;
+    {
+      std::lock_guard<std::mutex> lock(self->finished_mutex_);
+      res = std::move(self->finished_result_);
+      self->finished_result_.reset();
+    }
+    if (res.has_value() && self->channel_) {
+      auto map = RecordingResultToMap(*res);
+      self->channel_->InvokeMethod(
+          "onRecordingFinished",
+          std::make_unique<flutter::EncodableValue>(std::move(map)));
+    }
+    return 0;
+  }
+  return DefWindowProc(hwnd, msg, wParam, lParam);
+}
 
 void ScreenshotPlugin::HandleMethodCall(
     const flutter::MethodCall<flutter::EncodableValue> &method_call,
@@ -728,6 +848,122 @@ void ScreenshotPlugin::HandleMethodCall(
       // Unknown mode
       result->Error("invalid_argument", "Invalid mode: " + *mode_str);
     }
+  } else if (method_call.method_name().compare("startRecording") == 0) {
+    const auto* arguments =
+        std::get_if<flutter::EncodableMap>(method_call.arguments());
+    if (!arguments) {
+      result->Error("invalid_argument", "Arguments must be a map");
+      return;
+    }
+
+    auto mode_it = arguments->find(flutter::EncodableValue("mode"));
+    auto format_it = arguments->find(flutter::EncodableValue("format"));
+    auto path_it = arguments->find(flutter::EncodableValue("outputPath"));
+    if (mode_it == arguments->end() || format_it == arguments->end() ||
+        path_it == arguments->end()) {
+      result->Error("invalid_argument",
+                    "Missing required 'mode', 'format', or 'outputPath'");
+      return;
+    }
+
+    const auto* mode_str = std::get_if<std::string>(&mode_it->second);
+    const auto* format_str = std::get_if<std::string>(&format_it->second);
+    const auto* path_str = std::get_if<std::string>(&path_it->second);
+    if (!mode_str || !format_str || !path_str || path_str->empty()) {
+      result->Error("invalid_argument", "Invalid recording arguments");
+      return;
+    }
+    if (*mode_str != "screen" && *mode_str != "region" &&
+        *mode_str != "window") {
+      result->Error("invalid_argument", "Invalid mode: " + *mode_str);
+      return;
+    }
+    if (*format_str != "mp4" && *format_str != "gif") {
+      result->Error("invalid_argument", "Invalid format: " + *format_str);
+      return;
+    }
+
+    int fps = (*format_str == "gif") ? 10 : 30;
+    auto fps_it = arguments->find(flutter::EncodableValue("fps"));
+    if (fps_it != arguments->end()) {
+      if (const auto* fps_val = std::get_if<int32_t>(&fps_it->second)) {
+        fps = *fps_val;
+      }
+    }
+
+    bool includeAudio = (*format_str == "mp4");
+    auto audio_it = arguments->find(flutter::EncodableValue("includeAudio"));
+    if (audio_it != arguments->end()) {
+      if (const auto* audio_val = std::get_if<bool>(&audio_it->second)) {
+        includeAudio = *audio_val;
+      }
+    }
+
+    bool includeCursor = true;
+    auto cursor_it = arguments->find(flutter::EncodableValue("includeCursor"));
+    if (cursor_it != arguments->end()) {
+      if (const auto* cursor_val = std::get_if<bool>(&cursor_it->second)) {
+        includeCursor = *cursor_val;
+      }
+    }
+
+    RecordingConfig config;
+    config.format = (*format_str == "gif") ? RecordingFormat::kGif
+                                           : RecordingFormat::kMp4;
+    config.fps = fps;
+    config.includeAudio = includeAudio;
+    config.includeCursor = includeCursor;
+    config.outputPath = Utf8ToWide(*path_str);
+
+    if (*mode_str == "screen") {
+      SetProcessDPIAware();
+      const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+      const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+      const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+      const int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+      config.captureRect = {vx, vy, vx + vw, vy + vh};
+    } else {
+      bool cancelled = false;
+      HWND targetWindow = nullptr;
+      if (!SelectCaptureTarget(*mode_str == "window", &config.captureRect,
+                               &targetWindow, &cancelled)) {
+        if (cancelled) {
+          result->Success();  // Cancelled -> null
+        } else {
+          result->Error("internal_error", "Failed to select recording region");
+        }
+        return;
+      }
+      config.targetWindow = targetWindow;
+    }
+
+    EnsureMessageWindow();
+    std::string startError;
+    if (!recorder_.Start(
+            config,
+            [this](const RecordingResult& res) {
+              this->NotifyRecordingFinished(res);
+            },
+            &startError)) {
+      result->Error("internal_error", startError);
+      return;
+    }
+
+    flutter::EncodableMap startedMap;
+    startedMap[flutter::EncodableValue("outputPath")] =
+        flutter::EncodableValue(*path_str);
+    startedMap[flutter::EncodableValue("width")] = flutter::EncodableValue(
+        static_cast<int>(config.captureRect.right - config.captureRect.left));
+    startedMap[flutter::EncodableValue("height")] = flutter::EncodableValue(
+        static_cast<int>(config.captureRect.bottom - config.captureRect.top));
+    result->Success(flutter::EncodableValue(startedMap));
+  } else if (method_call.method_name().compare("stopRecording") == 0) {
+    if (!recorder_.IsRecording()) {
+      result->Success();
+      return;
+    }
+    RecordingResult res = recorder_.Stop();
+    result->Success(flutter::EncodableValue(RecordingResultToMap(res)));
   } else {
     result->NotImplemented();
   }
